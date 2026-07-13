@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0b0c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Voice GPT" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" />
+  <title>DOHEON Voice GPT</title>
+  <style>
+    :root { color-scheme: dark; font-family: Inter, Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100dvh; background: #0b0b0c; color: #f5f5f5; }
+    main { width: min(100%, 680px); min-height: 100dvh; margin: 0 auto; padding: max(24px, env(safe-area-inset-top)) 22px max(28px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; }
+    header { display: flex; align-items: center; justify-content: space-between; }
+    .brand { font-size: 14px; font-weight: 700; letter-spacing: .08em; }
+    .reset { border: 0; background: transparent; color: #8d8d94; font-size: 14px; padding: 8px; }
+    .status-wrap { flex: 1; display: grid; place-items: center; text-align: center; padding: 32px 0 18px; }
+    .status { font-size: clamp(28px, 8vw, 52px); line-height: 1.08; font-weight: 600; letter-spacing: -.04em; }
+    .sub { margin-top: 14px; min-height: 44px; max-width: 520px; color: #9b9ba1; font-size: 15px; line-height: 1.55; }
+    .transcript { width: 100%; max-height: 28dvh; overflow: auto; margin: 4px 0 18px; padding: 18px; border: 1px solid #242427; border-radius: 20px; background: #121214; line-height: 1.55; font-size: 15px; white-space: pre-wrap; }
+    .transcript:empty { display: none; }
+    .text-input-wrap { display: flex; gap: 10px; width: 100%; margin: 0 0 20px; }
+    .text-input { flex: 1; min-width: 0; border: 1px solid #2d2d31; border-radius: 18px; background: #151517; color: #f5f5f5; padding: 15px 16px; font: inherit; font-size: 16px; outline: none; }
+    .text-input:focus { border-color: #66666d; }
+    .send { border: 0; border-radius: 18px; background: #f3f3f3; color: #0b0b0c; min-width: 72px; padding: 0 18px; font-weight: 700; font-size: 15px; }
+    .send:disabled, .text-input:disabled { opacity: .45; }
+    .controls { display: flex; justify-content: center; align-items: center; padding-bottom: 8px; }
+    .mic { width: 92px; height: 92px; border-radius: 50%; border: 1px solid #38383d; background: #f3f3f3; color: #0b0b0c; display: grid; place-items: center; box-shadow: 0 18px 50px rgba(0,0,0,.35); transition: transform .15s ease, background .15s ease; }
+    .mic:active { transform: scale(.96); }
+    .mic.recording { background: #ff5f57; color: white; border-color: transparent; animation: pulse 1.3s infinite; }
+    .mic:disabled { opacity: .45; }
+    .mic svg { width: 32px; height: 32px; fill: currentColor; }
+    @keyframes pulse { 50% { box-shadow: 0 0 0 18px rgba(255,95,87,.08); } }
+    .hint { text-align: center; color: #66666d; font-size: 12px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">DOHEON VOICE GPT</div>
+      <button class="reset" id="resetBtn">새 대화</button>
+    </header>
+
+    <section class="status-wrap">
+      <div>
+        <div class="status" id="status">말해봐.</div>
+        <div class="sub" id="sub">버튼으로 말하거나 아래에 텍스트를 입력해. 답변은 ElevenLabs 목소리로 들려줄게.</div>
+      </div>
+    </section>
+
+    <div class="transcript" id="transcript"></div>
+
+    <div class="text-input-wrap">
+      <input class="text-input" id="textInput" type="text" inputmode="text" autocomplete="off" placeholder="텍스트로 입력해도 돼" aria-label="메시지 입력" />
+      <button class="send" id="sendBtn">보내기</button>
+    </div>
+
+    <div class="controls">
+      <button class="mic" id="micBtn" aria-label="말하기">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a1 1 0 1 1 2 0 7 7 0 0 1-6 6.92V20h3a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2h3v-2.08A7 7 0 0 1 5 11a1 1 0 1 1 2 0 5 5 0 0 0 10 0Z"/></svg>
+      </button>
+    </div>
+    <div class="hint">텍스트 또는 음성 입력 · 답변은 ElevenLabs 음성 재생</div>
+  </main>
+
+  <script type="module">
+    const micBtn = document.querySelector('#micBtn');
+    const statusEl = document.querySelector('#status');
+    const subEl = document.querySelector('#sub');
+    const transcriptEl = document.querySelector('#transcript');
+    const resetBtn = document.querySelector('#resetBtn');
+    const textInput = document.querySelector('#textInput');
+    const sendBtn = document.querySelector('#sendBtn');
+
+    let recorder;
+    let stream;
+    let chunks = [];
+    let recording = false;
+    let previousResponseId = null;
+    let currentAudio = null;
+
+    const setState = (status, sub = '') => {
+      statusEl.textContent = status;
+      subEl.textContent = sub;
+    };
+
+    const setBusy = (busy) => {
+      micBtn.disabled = busy;
+      textInput.disabled = busy;
+      sendBtn.disabled = busy;
+    };
+
+    const apiJson = async (url, options) => {
+      const response = await fetch(url, options);
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    };
+
+    async function askAndSpeak(text) {
+      const cleanText = text?.trim();
+      if (!cleanText) return;
+
+      setBusy(true);
+      currentAudio?.pause();
+      currentAudio = null;
+      transcriptEl.textContent = `나\n${cleanText}`;
+      setState('답변 만드는 중.', cleanText);
+
+      const chat = await apiJson('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: cleanText, previousResponseId })
+      });
+      previousResponseId = chat.responseId;
+      transcriptEl.textContent = `나\n${cleanText}\n\nGPT\n${chat.text}`;
+      setState('말하는 중.', '');
+
+      const speechResponse = await fetch('/api/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: chat.text })
+      });
+      if (!speechResponse.ok) {
+        const error = await speechResponse.text();
+        throw new Error(error || '음성 생성 실패');
+      }
+
+      const audioBlobOut = await speechResponse.blob();
+      const audioUrl = URL.createObjectURL(audioBlobOut);
+      currentAudio = new Audio(audioUrl);
+      currentAudio.onended = () => {
+        URL.revokeObjectURL(audioUrl);
+        setState('말해봐.', '말하거나 텍스트로 입력해. 대화 내용은 이어서 기억해.');
+        setBusy(false);
+      };
+      currentAudio.onerror = () => {
+        URL.revokeObjectURL(audioUrl);
+        setBusy(false);
+        setState('재생 오류.', '휴대폰 음량과 무음 모드를 확인해줘.');
+      };
+      await currentAudio.play();
+    }
+
+    async function startRecording() {
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        throw new Error('이 브라우저에서 마이크 녹음을 지원하지 않아. Safari 또는 Chrome 최신 버전을 사용해줘.');
+      }
+
+      currentAudio?.pause();
+      currentAudio = null;
+
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const supported = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm']
+        .find(type => MediaRecorder.isTypeSupported(type));
+      recorder = supported ? new MediaRecorder(stream, { mimeType: supported }) : new MediaRecorder(stream);
+      chunks = [];
+      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+      recorder.start();
+      recording = true;
+      micBtn.classList.add('recording');
+      setState('듣고 있어.', '다 말했으면 버튼을 다시 눌러.');
+    }
+
+    async function stopRecording() {
+      setBusy(true);
+      setState('생각 중.', '목소리를 텍스트로 바꾸고 있어.');
+
+      const audioBlob = await new Promise(resolve => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }));
+        recorder.stop();
+      });
+      stream?.getTracks().forEach(track => track.stop());
+      recording = false;
+      micBtn.classList.remove('recording');
+
+      const ext = audioBlob.type.includes('mp4') ? 'm4a' : 'webm';
+      const form = new FormData();
+      form.append('audio', audioBlob, `voice.${ext}`);
+      const transcription = await apiJson('/api/transcribe', { method: 'POST', body: form });
+      await askAndSpeak(transcription.text);
+    }
+
+    micBtn.addEventListener('click', async () => {
+      try {
+        if (recording) await stopRecording();
+        else await startRecording();
+      } catch (error) {
+        console.error(error);
+        recording = false;
+        micBtn.classList.remove('recording');
+        setBusy(false);
+        stream?.getTracks().forEach(track => track.stop());
+        setState('문제가 생겼어.', error.message);
+      }
+    });
+
+    async function sendText() {
+      const text = textInput.value;
+      if (!text.trim()) return;
+      textInput.value = '';
+      try {
+        await askAndSpeak(text);
+      } catch (error) {
+        console.error(error);
+        setBusy(false);
+        setState('문제가 생겼어.', error.message);
+      }
+    }
+
+    sendBtn.addEventListener('click', sendText);
+    textInput.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        sendText();
+      }
+    });
+
+    resetBtn.addEventListener('click', () => {
+      previousResponseId = null;
+      transcriptEl.textContent = '';
+      textInput.value = '';
+      currentAudio?.pause();
+      currentAudio = null;
+      setBusy(false);
+      setState('새 대화.', '말하거나 텍스트로 입력해봐.');
+    });
+
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(console.error);
+  </script>
+</body>
+</html>
